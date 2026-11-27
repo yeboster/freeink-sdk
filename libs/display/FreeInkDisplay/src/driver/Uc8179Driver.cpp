@@ -231,7 +231,9 @@ void Uc8179Driver::begin(EpdBus& bus) {
 }
 
 bool Uc8179Driver::supportsAsyncDisplay() const {
-  return !(_redriveAfterGray && _grayRefreshedOnce && _oldPlaneValid && !_needFullClear);
+  // After one-pass text, displayStart re-drives every pixel instead.
+  return !(_redriveAfterGray && _grayRefreshedOnce && _oldPlaneValid && !_needFullClear &&
+           !_textAa.onPanel());
 }
 
 void Uc8179Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
@@ -362,6 +364,7 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     transitionGrayscaleBase(bus, fb, turnOff);
     return false;
   }
+  const bool textOnPanel = _textAa.onPanel();
   _textAa.invalidate();
   const bool paintDestination = _directGrayOnPanel;
   _directGrayOnPanel = false;
@@ -395,6 +398,9 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // KW (black->white) NEVER runs and last page's text is never erased = heavy
   // ghosting. Feeding the previous frame lets KW clear it. (0x10 is synced to the
   // just-displayed frame in displayFinish; a full refresh reseeds it to white.)
+  // Half is the explicit strong scrub. The first Fast paint after AA takes
+  // stock's non-flashing XTF_PRE_BW_MID transition above, except after
+  // one-pass text (below).
   const bool scrub = (mode == RefreshMode::Half);
   const bool fast = (mode == RefreshMode::Fast) && !scrub && !_needFullClear && _oldPlaneValid;
 
@@ -417,6 +423,10 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
       // Full/forced-first flash retains the known absolute-from-white behavior.
       bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
     }
+  } else if (textOnPanel) {
+    // One-pass text leaves residue under held white pixels: OLD = ~target
+    // drives every pixel once, without the GC flash.
+    streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
   }
   // (Ordinary Fast: OLD still holds the previous frame from displayFinish.)
   // A completed ordinary refresh supersedes any pending post-AA transition.

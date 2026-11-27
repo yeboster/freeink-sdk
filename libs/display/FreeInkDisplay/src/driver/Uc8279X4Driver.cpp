@@ -314,7 +314,9 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
 
 bool Uc8279X4Driver::supportsAsyncDisplay() const {
   // The first Fast update after grayscale needs the blocking transition.
-  return !(_redriveAfterGray && _grayRefreshedOnce && _oldPlaneValid && !_needFullClear);
+  // After one-pass text, displayStart re-drives every pixel instead.
+  return !(_redriveAfterGray && _grayRefreshedOnce && _oldPlaneValid && !_needFullClear &&
+           !_textAa.onPanel());
 }
 
 void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
