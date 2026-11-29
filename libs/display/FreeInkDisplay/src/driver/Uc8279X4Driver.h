@@ -130,6 +130,9 @@ class Uc8279X4Driver : public PanelDriver {
   bool _readerRefresh = false;
   // The one-pass text voltage block (ids 0x02/0x03) is in the controller.
   bool _textVoltsSet = false;
+  // After a one-pass text refresh, DTM1 must be loaded from the text white
+  // plane before it is used as the OLD frame.
+  bool _oldPlaneFromText = false;
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the

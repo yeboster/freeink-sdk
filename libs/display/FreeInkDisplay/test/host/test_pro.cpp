@@ -1197,6 +1197,7 @@ static void testOnePassText() {
     bus.clear();
     d.cleanupGrayscaleBuffers(bus, base.data());
     for (const auto& w : bus.writes) assert(w.command != 0x12 && w.command != 0x20);
+    if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) assert(bus.writes.empty() && d._oldPlaneFromText);
   }
   d.setReaderRefresh(false);
   bus.clear();
@@ -1231,6 +1232,46 @@ static void testOnePassText() {
   d.display(bus, base.data(), nullptr, RefreshMode::Fast, true);
   assert(!d._textAa.onPanel());
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
+}
+
+// After a text page, DTM1 is loaded only before an image base transition.
+static void testUc8279DeferredOldPlane() {
+  for (auto board : {BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
+    BoardConfig::ACTIVE.board = board;
+    Uc8279X4Driver d;
+    EpdBus bus;
+    d.begin(bus);
+    Bytes base(48000, 0xff), zero(48000, 0);
+    base[1] = 0x0f;
+    d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
+    d.setReaderRefresh(true);
+    auto textPage = [&] {
+      d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+      d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, zero.data(), 0, 480);
+      d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, zero.data(), 0, 480);
+      d.displayGray(bus, base.data(), false, nullptr, false);
+      bus.clear();
+      d.cleanupGrayscaleBuffers(bus, base.data());
+      assert(bus.writes.empty() && d._oldPlaneFromText && d._oldPlaneValid);
+    };
+    textPage();
+    bus.clear();
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Absolute, RefreshMode::Fast, false);
+    const auto old = std::find_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x10; });
+    const auto run = std::find_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x12; });
+    assert(old != bus.writes.end() && old < run && old->bytes[120 * 100 + 1] == base[1]);
+    assert(!d._oldPlaneFromText);
+    d.cleanupGrayscaleBuffers(bus, base.data());
+    // An abandoned text pass may overwrite the white plane: no deferred load.
+    d.display(bus, base.data(), nullptr, RefreshMode::Half, false);
+    textPage();
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, zero.data(), 0, 80);
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Absolute, RefreshMode::Fast, false);
+    assert(!d._oldPlaneFromText && d._oldPlaneValid);  // refreshed by the OTP fallback
+    d.setReaderRefresh(false);
+    free(d._grayBase);
+  }
 }
 
 static void testTextAaRedrive() {
@@ -1307,6 +1348,7 @@ int main(int argc, char** argv) {
       testOnePassText<Uc8279X4Driver>();
     }
   }
+  testUc8279DeferredOldPlane();
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
   testDeferredGrayBase();
   testDeferredGrayFacadeUsesCurrentDrawFrame();

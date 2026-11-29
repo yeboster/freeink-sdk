@@ -297,6 +297,7 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
   _absoluteInput = false;
   _directGrayPass = false;
   _oldPlaneValid = false;
+  _oldPlaneFromText = false;
   _needFullClear = true;
   _redriveAfterGray = false;
   bus.reset(50);
@@ -327,6 +328,7 @@ void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
 void Uc8279X4Driver::streamPlane(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb, bool invert) {
   uint8_t row[128];
   const uint16_t wb = _wb <= sizeof(row) ? _wb : sizeof(row);
+  if (ramCmd == CMD_DTM1) _oldPlaneFromText = false;  // DTM1 no longer needs the text plane
   bus.cmd(ramCmd);
   // The OEM driver keeps CS asserted across a plane upload. Preserve our validated
   // gate offset/orientation, but avoid a new SPI transaction for every row.
@@ -403,6 +405,7 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     return false;
   }
   _textAa.invalidate();
+  _oldPlaneFromText = false;
   const bool paintDestination = _directGrayOnPanel;
   _directGrayOnPanel = false;
   _grayImagePass = false;
@@ -633,6 +636,8 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     _textAa.begin(fb);
     return;
   }
+  // An unfinished text pass may have overwritten the white plane.
+  if (_textAa.active()) _oldPlaneValid = false;
   _textAa.invalidate();
   _grayImagePass = false;
   _absoluteInput = false;
@@ -907,6 +912,10 @@ void Uc8279X4Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
 
 void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, bool turnOff) {
   if (!fb) return;
+  if (_oldPlaneFromText) {
+    bus.waitBusy(" 8279x4_text_old_ready");
+    streamPlane(bus, CMD_DTM1, _textAa.high());
+  }
   _textAa.invalidate();
   // Snapshot the new B/W base for the AA fold that follows.
   _grayBaseValid = false;
@@ -988,9 +997,10 @@ void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
     return;
   }
   if (_textAa.onPanel()) {
-    streamPlane(bus, CMD_DTM1, _textAa.high());
-    streamPlane(bus, CMD_DTM2, _textAa.high());
+    // Later B/W refreshes rewrite both planes; only the grayscale base
+    // transition reuses DTM1, so it loads it on demand.
     _oldPlaneValid = true;
+    _oldPlaneFromText = true;
     return;
   }
 
