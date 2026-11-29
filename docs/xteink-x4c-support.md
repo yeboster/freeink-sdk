@@ -51,11 +51,24 @@ defines it).
 | BUSY   | 18   | input, active-high |
 
 `GPIO1` is the master peripheral/panel power rail, driven HIGH at boot. `GPIO6` is
-**not** a display pin — it is the SD card's power enable (see Storage). No custom
-LUT, drive voltages, or external PMIC are needed; the panel runs the same UC8279
-command stream and OTP waveform as the X4 Pro. The X4C omits the UC8279 PLL (0x30)
-command that the X4 Pro programs. `displaySpiHz` defaults to 10 MHz, like all
-Xteink board profiles.
+**not** a display pin — it is the SD card's power enable (see Storage). No external
+PMIC is needed. The panel runs the same UC8279 command stream as the X4 Pro,
+including PLL (0x30) = 0x0E at init. Three parts follow the stock X4C firmware
+(Licorice 20261124):
+
+- Fast page turns use the external `kXtfPreBwMid` LUT (old frame in DTM1, new
+  frame in DTM2) instead of the OTP Fast waveform, when the panel holds a plain
+  B/W frame. One-pass text AA pages keep their own path. `setPageTurnLut(false)`
+  selects the OTP Fast waveform; the default is true.
+- A Fast refresh whose frame matches the panel is skipped.
+- Image gray passes load the same `kX4ProImage` packet as the X4 Pro for panel
+  IDs 0x02, 0x03, 0x68 and 0x69. On X4C, ID 0x67 gets no image packet, so its
+  image gray passes report unsupported.
+
+Full and Half refreshes still use the OTP waveform. `displaySpiHz` defaults to
+10 MHz, like all Xteink board profiles; stock firmware also runs every panel
+controller at 10 MHz. A consumer may raise it (CrossPoint drives the X4C UC8279
+at 20 MHz).
 
 ## Input — eight discrete buttons, no touch
 

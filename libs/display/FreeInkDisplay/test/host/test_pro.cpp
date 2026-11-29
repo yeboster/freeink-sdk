@@ -39,6 +39,20 @@ static Bytes frame(unsigned seed) {
   return b;
 }
 
+static void testUc8279X4InitPll() {
+  for (auto board : {BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
+    BoardConfig::ACTIVE.board = board;
+    Uc8279X4Driver d;
+    EpdBus bus;
+    d.initController(bus);
+    const auto pll =
+        std::find_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x30; });
+    const auto scan =
+        std::find_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0xE1; });
+    assert(pll != bus.writes.end() && pll->bytes == Bytes({0x0E}) && pll < scan);
+  }
+}
+
 template <class Driver>
 static void testStream(bool reverse, unsigned gateOffset) {
   Driver d;
@@ -665,76 +679,71 @@ static void testUc8279X4WaveformSelection() {
   const auto quality = render(GrayscaleMode::Direct, 0, false);
   assert(quality[2] != quality[3]);
   assert(render(GrayscaleMode::Absolute, 0, false) == quality);
-  for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69}) {
-    BoardConfig::ACTIVE.displayControllerVariant = variant;
-    assert(driver.grayscaleCapabilities(GrayscaleMode::Direct).supported());
-    const auto quality = render(GrayscaleMode::Direct, 0, false);
-    const auto* packet = kX4ProImage;
-    constexpr unsigned packetRow[5] = {0, 1, 3, 2, 4};
-    for (unsigned reg = 0; reg < 5; ++reg) {
-      const unsigned row = packetRow[reg];
-      assert(quality[reg] == Bytes(packet + 9 + row * 49, packet + 9 + (row + 1) * 49));
-    }
-    // Dark gray selects 0x22 and light gray 0x23, so 0x22 must end darker: fewer frames
-    // towards white (rail 2) after the last frame towards black (rail 1).
-    const auto whiteTail = [](const Bytes& lut) {
-      int frames = 0;
-      for (unsigned group = 0; group < 7; ++group)
-        for (unsigned phase = 1; phase <= 4; ++phase) {
-          const uint8_t cell = lut[group * 7 + phase];
-          if ((cell >> 6) == 1) frames = 0;
-          if ((cell >> 6) == 2) frames += cell & 0x3F;
-        }
-      return frames;
-    };
-    assert(whiteTail(quality[2]) < whiteTail(quality[3]));
-    assert(lastPlane(bus, 0x01) == Bytes({0x17, 0, 0x78, 0x78, 0x14}));
-    assert(lastPlane(bus, 0x2A) == Bytes({0, 0, 0}));
-    assert(lastRegister(bus, 0x82) == 0x24);
-    assert(lastRegister(bus, 0x30) == driver._cfg.pll);
-    assert(lastRegister(bus, 0x03) == driver._cfg.pfs);
-    assert(lastRegister(bus, 0xe1) == driver._cfg.gateScan);
-    unsigned paints = 0;
-    for (const auto& w : bus.writes) paints += w.command == 0x12;
-    assert(paints == 1);
-    for (uint8_t mask : {0x00, 0x01, 0x03}) {
-      const auto text = render(GrayscaleMode::Overlay, mask, false);
-      assert(text != quality);
-      assert(text[2] == text[3]);
-      const uint8_t timing = variant < 0x67 ? 2 : 3;
-      for (unsigned t = 0; t < 5; ++t) {
-        Bytes expected = {1, 2, timing, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1};
-        expected.resize(49, 0);
-        if (t == 1) expected[3] |= 0x40;
-        if (t == 2 || t == 3) expected[2] |= 0x80;
-        if (t == 4) expected[3] |= 0x80;
-        assert(text[t] == expected);
+  // X4C Licorice 20261124 loads the same image packet as the X4 Pro.
+  for (auto board : {BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
+    for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69}) {
+      if (board == BoardConfig::Board::XteinkX4Classic && variant == 0x67) continue;
+      BoardConfig::ACTIVE.board = board;
+      BoardConfig::ACTIVE.displayControllerVariant = variant;
+      assert(driver.grayscaleCapabilities(GrayscaleMode::Direct).supported());
+      const auto quality = render(GrayscaleMode::Direct, 0, false);
+      const auto* packet = kX4ProImage;
+      constexpr unsigned packetRow[5] = {0, 1, 3, 2, 4};
+      for (unsigned reg = 0; reg < 5; ++reg) {
+        const unsigned row = packetRow[reg];
+        assert(quality[reg] == Bytes(packet + 9 + row * 49, packet + 9 + (row + 1) * 49));
       }
+      // Dark gray selects 0x22 and light gray 0x23, so 0x22 must end darker: fewer frames
+      // towards white (rail 2) after the last frame towards black (rail 1).
+      const auto whiteTail = [](const Bytes& lut) {
+        int frames = 0;
+        for (unsigned group = 0; group < 7; ++group)
+          for (unsigned phase = 1; phase <= 4; ++phase) {
+            const uint8_t cell = lut[group * 7 + phase];
+            if ((cell >> 6) == 1) frames = 0;
+            if ((cell >> 6) == 2) frames += cell & 0x3F;
+          }
+        return frames;
+      };
+      assert(whiteTail(quality[2]) < whiteTail(quality[3]));
+      assert(lastPlane(bus, 0x01) == Bytes({0x17, 0, 0x78, 0x78, 0x14}));
+      assert(lastPlane(bus, 0x2A) == Bytes({0, 0, 0}));
+      assert(lastRegister(bus, 0x82) == 0x24);
+      assert(lastRegister(bus, 0x30) == driver._cfg.pll);
+      assert(lastRegister(bus, 0x03) == driver._cfg.pfs);
+      assert(lastRegister(bus, 0xe1) == driver._cfg.gateScan);
+      unsigned paints = 0;
+      for (const auto& w : bus.writes) paints += w.command == 0x12;
+      assert(paints == 1);
+      for (uint8_t mask : {0x00, 0x01, 0x03}) {
+        const auto text = render(GrayscaleMode::Overlay, mask, false);
+        assert(text != quality);
+        assert(text[2] == text[3]);
+        const uint8_t timing = variant < 0x67 ? 2 : 3;
+        for (unsigned t = 0; t < 5; ++t) {
+          Bytes expected = {1, 2, timing, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 1};
+          expected.resize(49, 0);
+          if (t == 1) expected[3] |= 0x40;
+          if (t == 2 || t == 3) expected[2] |= 0x80;
+          if (t == 4) expected[3] |= 0x80;
+          assert(text[t] == expected);
+        }
+      }
+      assert(render(GrayscaleMode::Overlay, 0x07, false) == quality);
+      assert(render(GrayscaleMode::Overlay, 0, true) == quality);
+      // An image pass must not leave the next sparse page on the quality bank.
+      assert(render(GrayscaleMode::Overlay, 0x01, false) != quality);
     }
-    assert(render(GrayscaleMode::Overlay, 0x07, false) == quality);
-    assert(render(GrayscaleMode::Overlay, 0, true) == quality);
-    // An image pass must not leave the next sparse page on the quality bank.
-    assert(render(GrayscaleMode::Overlay, 0x01, false) != quality);
   }
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
   BoardConfig::ACTIVE.displayControllerVariant = 0x68;
   const auto legacy = render(GrayscaleMode::Direct, 0, false);
   assert(legacy != quality);
+  // Unknown panel IDs keep the scaled bank on X4C.
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Classic;
-  for (uint8_t variant : {0x02, 0x03, 0x68, 0x69}) {
-    BoardConfig::ACTIVE.displayControllerVariant = variant;
-    const auto classic = render(GrayscaleMode::Direct, 0, false);
-    assert(classic == legacy);
-    for (const auto& w : bus.writes)
-      assert(w.command != 0x01 && w.command != 0x2A && w.command != 0x82);
-    unsigned paints = 0;
-    for (const auto& w : bus.writes) paints += w.command == 0x12;
-    assert(paints == 1);
-    assert(render(GrayscaleMode::Absolute, 0, false) == classic);
-    assert(render(GrayscaleMode::Overlay, 0x07, false) == classic);
-    assert(render(GrayscaleMode::Overlay, 0, true) == classic);
-    assert(render(GrayscaleMode::Overlay, 0x01, false) != classic);
-  }
+  BoardConfig::ACTIVE.displayControllerVariant = 0xff;
+  assert(render(GrayscaleMode::Direct, 0, false) == legacy);
+  for (const auto& w : bus.writes) assert(w.command != 0x01 && w.command != 0x2A && w.command != 0x82);
   BoardConfig::ACTIVE.displayControllerVariant = 0x67;
   assert(!driver.grayscaleCapabilities(GrayscaleMode::Direct).supported());
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
@@ -1234,6 +1243,87 @@ static void testOnePassText() {
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
+static void testUc8279X4PageTurn() {
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Classic;
+  BoardConfig::ACTIVE.displayControllerVariant = 0x02;
+  Uc8279X4Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  const auto a = frame(1), b = frame(2);
+  const auto count = [&](uint8_t command) {
+    unsigned n = 0;
+    for (const auto& w : bus.writes) n += w.command == command;
+    return n;
+  };
+  const auto at = [&](uint8_t command) {
+    return std::find_if(bus.writes.begin(), bus.writes.end(), [&](const auto& w) { return w.command == command; });
+  };
+  d.display(bus, a.data(), nullptr, RefreshMode::Full, false);
+
+  // An unchanged frame sends nothing; an explicit cleanup still refreshes.
+  bus.clear();
+  d.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+  assert(bus.writes.empty());
+  d.display(bus, a.data(), nullptr, RefreshMode::Half, false);
+  assert(count(0x12) == 1);
+
+  // A changed frame runs the stock settle waveform from DTM1 to DTM2, deferred.
+  bus.clear();
+  assert(d.supportsAsyncDisplay());
+  assert(d.displayStart(bus, b.data(), nullptr, RefreshMode::Fast, false));
+  assert(count(0x10) == 0 && count(0x12) == 1);
+  assert(Bytes(lastPlane(bus, 0x13).begin() + 12000, lastPlane(bus, 0x13).begin() + 60000) == b);
+  assert(at(0x13) < at(0x91) && at(0x91) < at(0x90) && at(0x90) < at(0x20) && at(0x24) < at(0x12));
+  assert(lastPlane(bus, 0x00) == Bytes({d._cfg.psr0, d._cfg.psr1}));
+  for (uint8_t reg = 0x20; reg <= 0x24; ++reg) assert(lastPlane(bus, reg).size() == 42);
+  assert(Bytes(lastPlane(bus, 0x22).begin(), lastPlane(bus, 0x22).begin() + 4) == Bytes({0x01, 0x86, 0x81, 0x86}));
+  assert(lastRegister(bus, 0x50) == d._cfg.cdiBwFast && lastRegister(bus, 0xE5) == d._cfg.tssetFast);
+  d.displayFinish(bus, b.data());
+  assert(at(0x12) < at(0x92) && at(0x92) < at(0x10));
+  assert(Bytes(lastPlane(bus, 0x10).begin() + 12000, lastPlane(bus, 0x10).begin() + 60000) == b);
+
+  // A skipped frame still honors turnOff.
+  bus.clear();
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, true);
+  assert(bus.writes.size() == 1 && bus.writes[0].command == 0x02 && !d._isScreenOn);
+
+  // After a gray pass the same B/W frame must still refresh.
+  Bytes lsb(48000, 0), msb(48000, 0);
+  d.beginGrayscale(bus, b.data(), GrayscaleMode::Absolute, RefreshMode::Fast, false);
+  d.copyGrayscaleLsb(bus, lsb.data());
+  d.copyGrayscaleMsb(bus, msb.data());
+  d.displayGray(bus, b.data(), false, nullptr, false);
+  bus.clear();
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(count(0x12) >= 1);
+
+  // A page turn that powers the panel on rewrites PSR after PON.
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, true);
+  assert(!d._isScreenOn);
+  bus.clear();
+  assert(d.displayStart(bus, a.data(), nullptr, RefreshMode::Fast, false));
+  const auto lastPsr =
+      std::find_if(bus.writes.rbegin(), bus.writes.rend(), [](const auto& w) { return w.command == 0x00; });
+  assert(at(0x04) < lastPsr.base() - 1 && lastPsr.base() - 1 < at(0x12) && count(0x00) == 2);
+  assert(lastPlane(bus, 0x00) == Bytes({d._cfg.psr0, d._cfg.psr1}));
+  d.displayFinish(bus, a.data());
+
+  // Setting off, or the X4 Pro: the OTP Fast refresh (PSR REG cleared, no 42-byte LUTs).
+  for (bool pro : {false, true}) {
+    BoardConfig::ACTIVE.board = pro ? BoardConfig::Board::XteinkX4Pro : BoardConfig::Board::XteinkX4Classic;
+    d.setPageTurnLut(pro);
+    bus.clear();
+    d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+    assert(count(0x12) == 1 && lastRegister(bus, 0x00) == (d._cfg.psr0 & 0xDF) && count(0x20) == 0);
+    d.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+    // The unchanged-frame skip is X4C only.
+    bus.clear();
+    d.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.writes.empty() != pro);
+  }
+  free(d._grayBase);
+}
+
 // After a text page, DTM1 is loaded only before an image base transition.
 static void testUc8279DeferredOldPlane() {
   for (auto board : {BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
@@ -1348,7 +1438,9 @@ int main(int argc, char** argv) {
       testOnePassText<Uc8279X4Driver>();
     }
   }
+  testUc8279X4InitPll();
   testUc8279DeferredOldPlane();
+  testUc8279X4PageTurn();
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
   testDeferredGrayBase();
   testDeferredGrayFacadeUsesCurrentDrawFrame();

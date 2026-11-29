@@ -19,7 +19,8 @@
 // required — see displayStart), and orientation all confirmed on hardware.
 //
 // Same KW differential paradigm as the UC8179 sibling: DTM1 (0x10) = OLD plane,
-// DTM2 (0x13) = NEW plane, OTP waveforms for B/W (PSR REG=0 at refresh),
+// DTM2 (0x13) = NEW plane, OTP waveforms for B/W (PSR REG=0 at refresh; X4C
+// Fast page turns use the external kXtfPreBwMid LUT instead),
 // external 5x49 LUTs for AA grayscale (REG=1). BUSY_N is low while busy;
 // production waits one tick and then polls until it returns HIGH.
 
@@ -73,6 +74,7 @@ class Uc8279X4Driver : public PanelDriver {
   PanelGeometry geometry() const override;
 
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  void setPageTurnLut(bool enabled) override { _pageTurnLut = enabled; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
 
@@ -104,9 +106,8 @@ class Uc8279X4Driver : public PanelDriver {
   // the absolute fold + post-DRF base restore (base = plane0 & plane1) fixes
   // both. Single-byte CDI (constant 0x97), PSR rewritten before DRF, panel LEFT
   // POWERED (vendor).
-  // Defined in the .cpp: reports unsupported for LUT_VER 0x67, a variant
-  // stock's panel LUT registry (X4 Pro 260917 build) recognizes but ships no
-  // external-LUT tables for — that panel runs OTP waveforms only.
+  // Defined in the .cpp: reports unsupported for LUT_VER 0x67 unless the board
+  // loads the image packet for it (X4 Pro only).
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override;
   void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;
   void copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) override;
@@ -128,6 +129,8 @@ class Uc8279X4Driver : public PanelDriver {
  private:
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
+  // X4C: Fast page turns use the stock kXtfPreBwMid waveform (Licorice 20261124).
+  bool _pageTurnLut = true;
   // The one-pass text voltage block (ids 0x02/0x03) is in the controller.
   bool _textVoltsSet = false;
   // After a one-pass text refresh, DTM1 must be loaded from the text white
@@ -135,6 +138,13 @@ class Uc8279X4Driver : public PanelDriver {
   bool _oldPlaneFromText = false;
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
+  // X4C: true when the panel already shows `fb` as a plain B/W frame.
+  bool frameAlreadyShown(const uint8_t* fb) const;
+  bool canTurnPageWithLut() const;
+  // Starts the kXtfPreBwMid refresh from DTM1 (old) to DTM2 (new) inside a
+  // whole-panel PTL window. The caller waits, then sends PTOUT. The page turn
+  // rewrites PSR after a PON it sends; the AA precondition keeps the stock order.
+  void startPreBwRefresh(EpdBus& bus, bool relatchPsrAfterPon);
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the
   // visible offset, visible rows in the stock convention (forward order, bytes
   // as-is; FREEINK_UC8279X4_ROWREV/XMIRROR can flip either axis for future
@@ -167,7 +177,8 @@ class Uc8279X4Driver : public PanelDriver {
   // Grayscale absolute-plane state (ported from UC8179). `_grayBase` holds the
   // B/W base captured at displayStart; copyGrayscaleLsb folds it into stock's
   // absolute plane0, copyGrayscaleMsb derives plane1 and recovers the base for
-  // the post-DRF restore. SPIRAM-backed, framebuffer-sized, allocated in begin().
+  // the post-DRF restore. On X4C it is also the last B/W frame sent, used to
+  // skip an unchanged Fast refresh. SPIRAM-backed, framebuffer-sized, allocated in begin().
   uint8_t* _grayBase = nullptr;
   bool _grayImagePass = false;
   bool _grayBaseValid = false;

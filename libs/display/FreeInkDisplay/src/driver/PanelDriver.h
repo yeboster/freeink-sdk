@@ -216,6 +216,9 @@ class PanelDriver {
   virtual void requestResync(uint8_t settlePasses) { (void)settlePasses; }
   // True while the host presents book pages; drivers with a reading waveform use it.
   virtual void setReaderRefresh(bool reading) { (void)reading; }
+  // True lets Fast page turns use the vendor's external-LUT waveform where a
+  // driver has one; false keeps the controller's built-in Fast waveform.
+  virtual void setPageTurnLut(bool enabled) { (void)enabled; }
   // True asks overlay passes for every gray level the masks carry, where a
   // driver otherwise renders them with fewer levels in less time.
   virtual void setOverlayFullTone(bool fullTone) { (void)fullTone; }

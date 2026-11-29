@@ -78,10 +78,15 @@ const uint8_t kXtfPreBwMid[5][PREBW_LUT_LEN + 1] = {
     // remaining bytes of each 42-byte table are zero (aggregate init).
 };
 
+// X4C Licorice 20261124 loads the same packet (DROM 0x3c432e39 / 0x3c4333a6).
+// 0x67 stays X4 Pro only: no X4C unit with it is known, and on X4C the packet
+// would also enable the overlay AA tables, which the stock evidence does not cover.
 const uint8_t* selectImagePacket() {
   const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
-  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro) return nullptr;
-  if (variant == 0x02 || variant == 0x03 || (variant >= 0x67 && variant <= 0x69)) return kX4ProImage;
+  const bool pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
+  if (!pro && !BoardConfig::isX4Classic()) return nullptr;
+  if (variant == 0x02 || variant == 0x03 || variant == 0x68 || variant == 0x69) return kX4ProImage;
+  if (pro && variant == 0x67) return kX4ProImage;
   return nullptr;
 }
 
@@ -223,7 +228,7 @@ const Uc8279X4Config& uc8279X4DefaultConfig() {
              // at init and for AA; built-in refreshes re-assert psr0 & 0xDF = 0x17
       0x4D,  // psr1
       0x20,  // pfs (0x03)
-      0x0E,  // pll (0x30) — X4 Pro only; stock X4C omits this command
+      0x0E,  // pll (0x30) — written at init on X4 Pro and X4C
       0x02,  // gateScan (0xE1)
       0x02,  // ccset (0xE0)
       0x1E,  // tsset (0xE5) full refresh
@@ -275,11 +280,9 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
   bus.cmd(CMD_PFS);
   bus.data(_cfg.pfs);
 
-  // The stock X4C UC8279 vtable's PLL hook is a no-op. X4 Pro programs PLL.
-  if (!BoardConfig::isX4Classic()) {
-    bus.cmd(CMD_PLL);
-    bus.data(_cfg.pll);
-  }
+  // X4 Pro and X4C stock firmware both program PLL here (X4C Licorice 20261124).
+  bus.cmd(CMD_PLL);
+  bus.data(_cfg.pll);
 
   bus.cmd(CMD_GATE_SCAN);
   bus.data(_cfg.gateScan);
@@ -397,6 +400,20 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag) {
   _isScreenOn = true;
 }
 
+bool Uc8279X4Driver::frameAlreadyShown(const uint8_t* fb) const {
+  // _grayBase holds the last B/W frame sent. Any later gray pass sets one of
+  // the flags below, so the panel then shows something else.
+  return BoardConfig::isX4Classic() && fb != nullptr && _grayBase != nullptr && _grayBaseValid && _oldPlaneValid &&
+         !_needFullClear && !_redriveAfterGray && !_directGrayOnPanel && !_textAa.onPanel() && !_textAa.active() &&
+         memcmp(_grayBase, fb, _bufferSize) == 0;
+}
+
+bool Uc8279X4Driver::canTurnPageWithLut() const {
+  // The settle waveform reads DTM1, so it needs the B/W frame on the panel there.
+  return _pageTurnLut && BoardConfig::isX4Classic() && !_winActive && !_directGrayOnPanel && !_needFullClear &&
+         _oldPlaneValid && !_redriveAfterGray && !_oldPlaneFromText;
+}
+
 bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   const bool finishInline = !supportsAsyncDisplay();
   // Preserve the stock Fast transition while grayscale charge remains.
@@ -404,6 +421,16 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
     transitionGrayscaleBase(bus, fb, turnOff);
     return false;
   }
+  // X4C stock skips a page turn whose frame matches the panel (memcmp in 0x421e48a8).
+  if (mode == RefreshMode::Fast && frameAlreadyShown(fb)) {
+    if (turnOff && _isScreenOn) {
+      bus.cmd(CMD_POWER_OFF);
+      bus.waitBusy(" 8279x4_skip_POF");
+      _isScreenOn = false;
+    }
+    return false;
+  }
+  const bool lutTurn = mode == RefreshMode::Fast && fb != nullptr && canTurnPageWithLut();
   _textAa.invalidate();
   _oldPlaneFromText = false;
   const bool paintDestination = _directGrayOnPanel;
@@ -420,6 +447,15 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   if (_grayBase != nullptr && fb != nullptr) {
     memcpy(_grayBase, fb, _bufferSize);
     _grayBaseValid = true;
+  }
+  if (lutTurn) {
+    // X4C stock page turn (0x421e48a8): DTM1 already holds the shown frame.
+    streamPlane(bus, CMD_DTM2, fb);
+    startPreBwRefresh(bus, true);
+    _pendingPartial = true;
+    _pendingTurnOff = turnOff;
+    _pendingRefresh = true;
+    return true;
   }
   // Same differential model as the UC8179 sibling: only an EXPLICIT Fast request
   // uses the PTIN/PTOUT DU partial (OLD plane = previous displayed frame). Full
@@ -943,14 +979,19 @@ void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, boo
 }
 
 // Stock's UC8279_aa_prebw_mid pre-conditioning pass (byte-exact order from
-// Factory.bin FUN_4214d3a0): PTIN -> PTL(full window, +120 gate offset) ->
-// PSR(REG=1) -> PFS -> gate scan -> CDI 0xD7 -> CCSET -> TSSET(fast) -> upload
-// the 5 settle LUTs -> PON -> DRF -> PTOUT. Requires a valid previous page in
-// DTM1 and the new base in DTM2.
+// Factory.bin FUN_4214d3a0, see startPreBwRefresh), then PTOUT. Requires a
+// valid previous page in DTM1 and the new base in DTM2.
 void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
   if (!_oldPlaneValid || !_grayRefreshedOnce) return;
   bus.waitBusy(" 8279x4_gray_pre_ready");
+  startPreBwRefresh(bus, false);
+  bus.waitBusy(" 8279x4_gray_pre_DRF");
+  bus.cmd(CMD_PARTIAL_OUT);
+}
 
+// PTIN -> PTL(full window, +120 gate offset) -> PSR(REG=1) -> PFS -> gate scan
+// -> CDI 0xD7 -> CCSET -> TSSET(fast) -> the 5 settle LUTs -> PON -> DRF.
+void Uc8279X4Driver::startPreBwRefresh(EpdBus& bus, bool relatchPsrAfterPon) {
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
   const uint16_t yStart = _cfg.gateOffset;
   const uint16_t yEnd = static_cast<uint16_t>(_cfg.gateOffset + _h - 1);
@@ -984,10 +1025,19 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
     bus.data(&l[1], PREBW_LUT_LEN);
   }
 
-  powerOnIfNeeded(bus, " 8279x4_gray_pre_PON");
+  const bool poweringOn = !_isScreenOn;
+  powerOnIfNeeded(bus, " 8279x4_pre_PON");
+  if (poweringOn && relatchPsrAfterPon) {
+    // PON reloads MTP defaults; re-latch REG=1 (external LUT).
+    bus.cmd(CMD_PANEL_SETTING);
+    bus.data(_cfg.psr0);
+    bus.data(_cfg.psr1);
+  }
   bus.cmd(CMD_DISPLAY_REFRESH);
-  bus.waitBusy(" 8279x4_gray_pre_DRF");
-  bus.cmd(CMD_PARTIAL_OUT);
+  // Confirm the waveform started, as startBwRefresh does.
+  const int8_t busyPin = bus.pins().busy;
+  const unsigned long t0 = millis();
+  while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
 }
 
 void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {

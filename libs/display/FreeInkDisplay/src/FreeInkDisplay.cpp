@@ -1205,6 +1205,10 @@ void FreeInkDisplay::setReaderRefresh(const bool reading) {
   if (_driver) _driver->setReaderRefresh(reading);
 }
 
+void FreeInkDisplay::setPageTurnLut(const bool enabled) {
+  if (_driver) _driver->setPageTurnLut(enabled);
+}
+
 void FreeInkDisplay::setOverlayFullTone(const bool fullTone) {
   if (_driver) _driver->setOverlayFullTone(fullTone);
 }
